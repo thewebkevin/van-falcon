@@ -37,6 +37,11 @@ const VF = (() => {
     launch:  () => { tone(70, 2.2, { type: "sawtooth", vol: .18, slide: 260 }); SFX.charge(); },
     calm:    () => { [784, 659, 523].forEach((f, i) => tone(f, .3, { type: "sine", vol: .1, at: i * .2 })); },
     victory: () => { [523, 523, 523, 659, 784, 1047, 784, 1047].forEach((f, i) => tone(f, .25, { type: "triangle", vol: .18, at: i * .18 })); },
+    // per-mechanic "you did it" stingers — personal reward chime on the station that just cleared something
+    lockin:  () => { tone(180, .14, { type: "square", vol: .16 }); tone(260, .18, { type: "triangle", vol: .16, at: .12 }); },
+    lockon:  () => { tone(700, .12, { type: "sine", vol: .15 }); tone(1000, .16, { type: "sine", vol: .15, at: .1 }); },
+    unlock:  () => { [440, 554, 659, 880].forEach((f, i) => tone(f, .14, { type: "triangle", vol: .14, at: i * .09 })); },
+    drift:   () => { tone(300, .9, { type: "sine", vol: .1, slide: -150 }); tone(450, .7, { type: "sine", vol: .08, slide: -120, at: .3 }); },
   };
   function play(name) { if (SFX[name]) SFX[name](); }
 

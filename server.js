@@ -1,6 +1,6 @@
 // ============================================================
 //  VAN FALCON — family starship server
-//  Phases: LOBBY → OPENING → LOOP → FINALE → DEBRIEF
+//  Phases: LOBBY → OPENING (guided checklist) → LOOP → FINALE → DEBRIEF
 // ============================================================
 const path = require("path");
 const fs = require("fs");
@@ -26,18 +26,44 @@ function saveProfiles() {
 }
 function rankFor(missions) { return RANKS[Math.min(RANKS.length - 1, Math.floor(missions / 3))]; }
 
+// ---------- station mechanics ----------
+// Every encounter/step has a `kind` that decides what the crew must physically do:
+//   mash     — tap the flashing control N times (asteroids-style, unchanged)
+//   hold     — press and hold the control; hold-time accumulates across presses
+//   steady   — keep a slider inside a highlighted zone for a stretch of time
+//   sequence — a set of switches light up one at a time, flip them in order
+//   coop     — both crew hit their control within the same beat
+//   countdown— cosmetic, no input, just a ticking number before it auto-resolves
+function shuffledIndices(n) {
+  const arr = Array.from({ length: n }, (_, i) => i);
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
 // ---------- encounter catalog ----------
-// targets: which crew panels light up. taps: combined taps to resolve (scaled by intensity).
-// pilotCtl / gunnerCtl: which control on that dashboard flashes.
+// targets: which crew panels light up. pilotCtl / gunnerCtl: which control on that dashboard flashes.
 const ENCOUNTERS = {
-  asteroids:    { name: "Asteroid Field",  icon: "☄️", targets: ["pilot", "gunner"], taps: 14, pilotCtl: "stabilizer", gunnerCtl: "fire",     sound: "klaxon" },
-  ties:         { name: "TIE Fighters",    icon: "🛸", targets: ["pilot", "gunner"], taps: 16, pilotCtl: "shield",     gunnerCtl: "fire",     sound: "alarm"  },
-  engine:       { name: "Engine Trouble",  icon: "🔧", targets: ["gunner"],          taps: 6,  gunnerCtl: "switches",                          sound: "buzz"   },
-  scan:         { name: "Imperial Scan",   icon: "📡", targets: ["pilot"],           taps: 8,  pilotCtl: "throttle",                           sound: "sonar"  },
-  nebula:       { name: "Nebula Drift",    icon: "🌌", targets: ["pilot"],           taps: 8,  pilotCtl: "stabilizer",                         sound: "sonar"  },
-  coop:         { name: "Reactor Boost",   icon: "⚡", targets: ["pilot", "gunner"], taps: 2,  pilotCtl: "boost",      gunnerCtl: "boost",    sound: "power", coop: true },
+  asteroids: { name: "Asteroid Field",  icon: "☄️", targets: ["pilot", "gunner"], kind: "mash",     taps: 14, pilotCtl: "stabilizer", gunnerCtl: "fire",     sound: "klaxon" },
+  ties:      { name: "TIE Fighters",    icon: "🛸", targets: ["pilot", "gunner"], kind: "mash",     taps: 16, pilotCtl: "shield",     gunnerCtl: "fire",     sound: "alarm"  },
+  engine:    { name: "Engine Trouble",  icon: "🔧", targets: ["gunner"],          kind: "sequence", gunnerCtl: "switches", seqLen: 2, timeout: 40000,        sound: "buzz"   },
+  scan:      { name: "Imperial Scan",   icon: "📡", targets: ["pilot"],           kind: "steady",   pilotCtl: "throttle", steadyMs: 2500, zoneMin: 55, zoneMax: 85, timeout: 45000, sound: "sonar" },
+  nebula:    { name: "Nebula Drift",    icon: "🌌", targets: ["pilot"],           kind: "hold",     pilotCtl: "stabilizer", holdMs: 1800, timeout: 40000,      sound: "drift"  },
+  coop:      { name: "Reactor Boost",   icon: "⚡", targets: ["pilot", "gunner"], kind: "coop",     taps: 2,  pilotCtl: "boost",      gunnerCtl: "boost",    sound: "power"  },
 };
 const LOOP_POOL = ["asteroids", "ties", "engine", "scan", "nebula", "coop"];
+
+// ---------- opening checklist (replaces the old silent 2.5min timer) ----------
+// Same mechanics engine as encounters — each step must be cleared (or times out) before the next fires.
+const OPENING_STEPS = [
+  { id: "core",      name: "Ignite Power Core",        icon: "🔋", targets: ["gunner"],          kind: "hold",     gunnerCtl: "boost",    holdMs: 1200, timeout: 18000, sound: "power" },
+  { id: "wings",     name: "Deploy Wing Panels",        icon: "🪽", targets: ["gunner"],          kind: "sequence", gunnerCtl: "switches", seq: [0, 1, 2], timeout: 20000, sound: "click" },
+  { id: "nav",       name: "Calibrate Nav Computer",    icon: "🧭", targets: ["pilot"],           kind: "steady",   pilotCtl: "throttle",  steadyMs: 2000, zoneMin: 40, zoneMax: 70, timeout: 22000, sound: "sonar" },
+  { id: "shields",   name: "Raise Deflector Shields",   icon: "🛡️", targets: ["pilot"],           kind: "hold",     pilotCtl: "shield",    holdMs: 1200, timeout: 18000, sound: "power" },
+  { id: "countdown", name: "Countdown To Launch",       icon: "🚀", targets: ["pilot", "gunner"], kind: "countdown", timeout: 10000,       sound: "charge" },
+];
 
 // Pacing per trip length: gap between encounters shrinks from start→end (rubber-band middle).
 const PACING = {
@@ -54,21 +80,25 @@ function freshGame() {
     tripLength: "medium",
     autopilot: true,
     hull: 100,
-    encounter: null,          // { id, name, icon, targets, tapsNeeded, tapsDone, coopSeen:{} }
+    encounter: null,          // { id, name, icon, kind, targets, ...kind-specific fields }
+    openingStep: 0,
     finaleStep: null,         // CHASE | HYPERSPACE | VICTORY
     startedAt: null,
     mph: 0,
     medalsEarned: { pilot: [], gunner: [] },
     stats: { encountersCleared: 0, taps: { pilot: 0, gunner: 0 } },
+    clearedLog: [],           // icons of recently cleared encounters, for the HUD trail
     lastEncounterId: null,
   };
 }
 G = freshGame();
 
-let loopTimer = null, encounterTimer = null, phaseTimer = null;
+let loopTimer = null, encounterTimer = null, phaseTimer = null, encounterTicker = null;
+function clearEncounterTicker() { if (encounterTicker) { clearInterval(encounterTicker); encounterTicker = null; } }
 function clearTimers() {
   [loopTimer, encounterTimer, phaseTimer].forEach(t => t && clearTimeout(t));
   loopTimer = encounterTimer = phaseTimer = null;
+  clearEncounterTicker();
 }
 
 const roles = { gm: null, pilot: null, gunner: null }; // socket ids
@@ -77,7 +107,8 @@ function publicState() {
   return {
     phase: G.phase, tripLength: G.tripLength, autopilot: G.autopilot,
     hull: G.hull, encounter: G.encounter, finaleStep: G.finaleStep,
-    mph: G.mph, stats: G.stats,
+    openingStep: G.openingStep, openingTotal: OPENING_STEPS.length,
+    mph: G.mph, stats: G.stats, clearedLog: G.clearedLog,
     crew: { pilot: !!roles.pilot, gunner: !!roles.gunner, gm: !!roles.gm },
     profiles: {
       pilot: { ...profiles.pilot, rank: rankFor(profiles.pilot.missions) },
@@ -98,8 +129,18 @@ function startMission(tripLength) {
   G.startedAt = Date.now();
   fx("launch", "all");
   sync();
-  // Opening is fixed-length ritual (~2.5 min): clients run the launch sequence, then loop begins.
-  phaseTimer = setTimeout(beginLoop, 150000);
+  // Brief beat after the launch fanfare, then the guided checklist begins.
+  phaseTimer = setTimeout(() => triggerEncounterDef(OPENING_STEPS[0]), 1800);
+}
+
+function advanceOpening() {
+  G.openingStep++;
+  sync();
+  phaseTimer = setTimeout(() => {
+    if (G.phase !== "OPENING") return;
+    if (G.openingStep < OPENING_STEPS.length) triggerEncounterDef(OPENING_STEPS[G.openingStep]);
+    else beginLoop();
+  }, 1100);
 }
 
 function beginLoop() {
@@ -129,41 +170,88 @@ function pickEncounter() {
   return pool[Math.floor(Math.random() * pool.length)];
 }
 
-function triggerEncounter(id) {
-  const def = ENCOUNTERS[id];
-  if (!def || G.encounter) return;
-  G.lastEncounterId = id;
-  G.encounter = {
-    id, name: def.name, icon: def.icon, targets: def.targets,
-    pilotCtl: def.pilotCtl || null, gunnerCtl: def.gunnerCtl || null,
-    coop: !!def.coop,
-    tapsNeeded: def.taps, tapsDone: 0, coopSeen: {},
+// ---------- encounter engine (shared by OPENING steps and LOOP/FINALE encounters) ----------
+function buildEncounterState(def) {
+  const kind = def.kind || "mash";
+  const e = {
+    id: def.id || null, name: def.name, icon: def.icon,
+    targets: def.targets, pilotCtl: def.pilotCtl || null, gunnerCtl: def.gunnerCtl || null,
+    kind, coop: kind === "coop",
+    at: Date.now(), timeout: def.timeout || 50000,
   };
-  G.hull = Math.max(55, G.hull - (5 + Math.floor(Math.random() * 10))); // drama, never fatal
+  if (kind === "mash" || kind === "coop") { e.tapsNeeded = def.taps; e.tapsDone = 0; e.coopSeen = {}; }
+  if (kind === "hold") { e.holdTarget = def.holdMs; e.holdDone = 0; e.holding = {}; }
+  if (kind === "steady") { e.steadyTarget = def.steadyMs; e.inZoneMs = 0; e.zoneMin = def.zoneMin; e.zoneMax = def.zoneMax; e.lastValue = null; }
+  if (kind === "sequence") { e.seq = def.seq || shuffledIndices(3).slice(0, def.seqLen || 2); e.seqPos = 0; }
+  return e;
+}
+
+function triggerEncounterDef(def) {
+  if (!def || G.encounter) return;
+  G.lastEncounterId = def.id || G.lastEncounterId;
+  G.encounter = buildEncounterState(def);
+  if (G.phase !== "OPENING") G.hull = Math.max(55, G.hull - (5 + Math.floor(Math.random() * 10))); // drama, never fatal
   fx(def.sound, "all");
   sync();
-  // Forgiving cap: every encounter resolves as a success within 50s no matter what.
-  encounterTimer = setTimeout(() => resolveEncounter(), 50000);
+  clearEncounterTicker();
+  if (G.encounter.kind === "hold" || G.encounter.kind === "steady") encounterTicker = setInterval(tickEncounter, 250);
+  // Forgiving cap: every step/encounter resolves as a success no matter what.
+  encounterTimer = setTimeout(resolveEncounter, G.encounter.timeout);
+}
+
+function triggerEncounter(id) {
+  const def = ENCOUNTERS[id];
+  if (!def) return;
+  triggerEncounterDef({ ...def, id });
+}
+
+function tickEncounter() {
+  const e = G.encounter;
+  if (!e) return;
+  const TICK = 250;
+  if (e.kind === "hold") {
+    let progressed = false;
+    e.targets.forEach(r => { if (e.holding[r]) { e.holdDone += TICK; progressed = true; } });
+    if (progressed) {
+      io.emit("encounter:progress", { pct: Math.min(100, Math.round((e.holdDone / e.holdTarget) * 100)) });
+      if (e.holdDone >= e.holdTarget) resolveEncounter();
+    }
+  } else if (e.kind === "steady") {
+    if (e.lastValue != null && e.lastValue >= e.zoneMin && e.lastValue <= e.zoneMax) {
+      e.inZoneMs += TICK;
+      io.emit("encounter:progress", { pct: Math.min(100, Math.round((e.inZoneMs / e.steadyTarget) * 100)) });
+      if (e.inZoneMs >= e.steadyTarget) resolveEncounter();
+    }
+  }
 }
 
 function resolveEncounter() {
   if (!G.encounter) return;
+  const cleared = G.encounter;
   if (encounterTimer) { clearTimeout(encounterTimer); encounterTimer = null; }
+  clearEncounterTicker();
   G.encounter = null;
-  G.stats.encountersCleared++;
-  G.hull = Math.min(100, G.hull + 12); // repairs after every win
+  const isRealEncounter = G.phase === "LOOP" || (G.phase === "FINALE" && G.finaleStep === "CHASE");
+  if (isRealEncounter) {
+    G.stats.encountersCleared++;
+    G.hull = Math.min(100, G.hull + 12); // repairs after every win
+    G.clearedLog.push(cleared.icon);
+    if (G.clearedLog.length > 6) G.clearedLog.shift();
+  }
+  io.emit("encounter:cleared", { id: cleared.id, name: cleared.name, icon: cleared.icon, kind: cleared.kind, targets: cleared.targets });
   fx("success", "all");
   sync();
+  if (G.phase === "OPENING") return advanceOpening();
   if (G.phase === "LOOP") scheduleNext();
   if (G.phase === "FINALE" && G.finaleStep === "CHASE") beginHyperspace();
 }
 
 function crewTap(role) {
-  if (!G.encounter) return;
   const e = G.encounter;
-  if (!e.targets.includes(role)) return;
+  if (!e || !e.targets.includes(role)) return;
+  if (e.kind !== "mash" && e.kind !== "coop") return;
   G.stats.taps[role]++;
-  if (e.coop) {
+  if (e.kind === "coop") {
     e.coopSeen[role] = Date.now();
     const other = role === "pilot" ? "gunner" : "pilot";
     // forgiving co-op: both pressed within 4s of each other (or solo crew member counts alone)
@@ -177,6 +265,28 @@ function crewTap(role) {
   e.tapsDone++;
   io.emit("encounter:progress", { pct: Math.min(100, Math.round((e.tapsDone / e.tapsNeeded) * 100)) });
   if (e.tapsDone >= e.tapsNeeded) resolveEncounter();
+}
+
+function crewHold(role, down) {
+  const e = G.encounter;
+  if (!e || e.kind !== "hold" || !e.targets.includes(role)) return;
+  e.holding[role] = !!down;
+}
+
+function crewSteady(role, value) {
+  const e = G.encounter;
+  if (!e || e.kind !== "steady" || !e.targets.includes(role)) return;
+  e.lastValue = Math.max(0, Math.min(100, Number(value) || 0));
+}
+
+function crewSequence(role, index) {
+  const e = G.encounter;
+  if (!e || e.kind !== "sequence" || !e.targets.includes(role)) return;
+  if (e.seq[e.seqPos] === index) {
+    e.seqPos++;
+    io.emit("encounter:progress", { pct: Math.round((e.seqPos / e.seq.length) * 100) });
+    if (e.seqPos >= e.seq.length) resolveEncounter();
+  }
 }
 
 // ---------- finale ----------
@@ -238,6 +348,7 @@ io.on("connection", (socket) => {
   socket.on("gm:event", ({ type }) => {
     if (type === "calm") { // everything settles down
       if (encounterTimer) clearTimeout(encounterTimer);
+      clearEncounterTicker();
       G.encounter = null; if (loopTimer) clearTimeout(loopTimer);
       fx("calm", "all"); sync();
       if (G.autopilot && G.phase === "LOOP") scheduleNext(90000); // long breather
@@ -255,7 +366,12 @@ io.on("connection", (socket) => {
     sync();
   });
   socket.on("gm:finale", () => { if (["OPENING", "LOOP"].includes(G.phase)) beginFinale(); });
-  socket.on("gm:skipOpening", () => beginLoop());
+  socket.on("gm:skipOpening", () => {
+    if (G.phase !== "OPENING") return;
+    clearTimers();
+    G.encounter = null;
+    beginLoop();
+  });
   socket.on("gm:reset", () => { clearTimers(); G = freshGame(); sync(); });
   socket.on("gm:gps", ({ mph }) => {
     G.mph = Math.max(0, Math.round(mph || 0));
@@ -264,6 +380,9 @@ io.on("connection", (socket) => {
 
   // Crew inputs
   socket.on("crew:tap", () => crewTap(socket.data.role));
+  socket.on("crew:hold", ({ down }) => crewHold(socket.data.role, down));
+  socket.on("crew:steady", ({ value }) => crewSteady(socket.data.role, value));
+  socket.on("crew:sequence", ({ index }) => crewSequence(socket.data.role, index));
   socket.on("crew:hyperspace", () => {
     if (G.phase === "FINALE" && G.finaleStep === "HYPERSPACE") victory();
   });

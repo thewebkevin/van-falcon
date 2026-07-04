@@ -40,10 +40,12 @@
   <div class="bot plate">
     <div id="encounterName"></div>
     <div class="bar"><i id="prog" style="width:0%"></i></div>
+    <div id="trail" class="trail"></div>
   </div>
 </main>
 
 <div id="msg" class="bigmsg"><div><div class="icon" id="msgIcon">🔫</div><h1 id="msgText">TAP TO BOARD</h1><div class="label" id="msgSub">gunner station</div></div></div>
+<div id="clearFlash" class="clearFlash"><div><div class="cicon" id="clearIcon">✅</div><div class="ctext">CLEARED!</div></div></div>
 
 <script src="/socket.io/socket.io.js"></script><script src="shared.js"></script>
 <script>
@@ -65,30 +67,55 @@ VF.socket.on("state", s => {
 
   ["fire","boost"].forEach(c => $(c).classList.remove("attn"));
   document.getElementById("switches").classList.remove("attn");
+  document.querySelectorAll("#switches .switch").forEach(el => el.classList.remove("attn"));
+  const targeted = s.encounter && s.encounter.targets.includes("gunner");
   $("encounterName").textContent = "";
-  if (s.encounter && s.encounter.targets.includes("gunner") && s.encounter.gunnerCtl) {
-    const el = s.encounter.gunnerCtl === "switches" ? document.getElementById("switches") : $(s.encounter.gunnerCtl === "boost" ? "boost" : "fire");
-    el.classList.add("attn");
+  if (targeted && s.encounter.gunnerCtl) {
+    if (s.encounter.gunnerCtl === "switches" && s.encounter.kind === "sequence") {
+      const idx = s.encounter.seq[s.encounter.seqPos];
+      const el = document.querySelector('#switches .switch[data-i="' + idx + '"]');
+      if (el) el.classList.add("attn");
+    } else {
+      $(s.encounter.gunnerCtl === "boost" ? "boost" : "fire").classList.add("attn");
+    }
     $("encounterName").textContent = s.encounter.icon + " " + s.encounter.name + "!";
   }
-  if (s.phase === "OPENING") $("encounterName").textContent = "🚀 LAUNCH SEQUENCE";
+  if (s.phase === "OPENING" && !targeted) {
+    $("encounterName").textContent = "🚀 STEP " + (s.openingStep + 1) + "/" + s.openingTotal + " — STAND BY";
+  }
+  $("trail").textContent = (s.clearedLog || []).join(" ");
   if (s.phase === "DEBRIEF") showMsg("🏅","MISSION COMPLETE", (s.medalsEarned.gunner||[]).join("  "), null);
   if (s.phase === "LOBBY") hideMsg();
 });
 VF.socket.on("encounter:progress", ({pct}) => $("prog").style.width = pct + "%");
 VF.socket.on("fx", ({sound}) => { if (["success","victory","launch","calm","charge"].includes(sound)) VF.play(sound); });
+VF.socket.on("encounter:cleared", ({icon, kind, targets}) => {
+  if (!targets || !targets.includes("gunner")) return;
+  VF.play({hold:"lockin", steady:"lockon", sequence:"unlock"}[kind] || "success");
+  $("clearIcon").textContent = icon || "✅";
+  const el = $("clearFlash"); el.classList.add("show");
+  setTimeout(() => el.classList.remove("show"), 900);
+});
 
 // every tap does something — wrong control still pews, right control also scores
 function tap(ctl){
   VF.play(ctl === "fire" ? "pew" : "boop");
-  if (S && S.encounter && S.encounter.gunnerCtl === ctl) VF.socket.emit("crew:tap");
+  if (S && S.encounter && S.encounter.gunnerCtl === ctl && (S.encounter.kind === "mash" || S.encounter.kind === "coop")) VF.socket.emit("crew:tap");
 }
+function holdDown(ctl){ if (S && S.encounter && S.encounter.kind === "hold" && S.encounter.gunnerCtl === ctl) { VF.socket.emit("crew:hold", { down: true }); $(ctl).classList.add("holding"); } }
+function holdUp(ctl){ if (S && S.encounter && S.encounter.kind === "hold" && S.encounter.gunnerCtl === ctl) { VF.socket.emit("crew:hold", { down: false }); $(ctl).classList.remove("holding"); } }
 $("fire").onpointerdown = () => tap("fire");
-$("boost").onpointerdown = () => tap("boost");
+$("boost").onpointerdown = () => { tap("boost"); holdDown("boost"); };
+$("boost").onpointerup = $("boost").onpointerleave = () => holdUp("boost");
 document.getElementById("switches").addEventListener("pointerdown", e => {
   const sw = e.target.closest(".switch"); if (!sw) return;
+  const idx = Number(sw.dataset.i);
   sw.classList.toggle("on");
-  tap("switches");
+  VF.play("boop");
+  if (S && S.encounter && S.encounter.gunnerCtl === "switches") {
+    if (S.encounter.kind === "sequence") VF.socket.emit("crew:sequence", { index: idx });
+    else VF.socket.emit("crew:tap");
+  }
 });
 </script>
 </body></html>

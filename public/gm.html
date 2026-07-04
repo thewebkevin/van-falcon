@@ -1,0 +1,98 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Mission Control</title>
+<link rel="stylesheet" href="shared.css">
+<style>
+  main{height:100dvh; display:flex; flex-direction:column; gap:10px; padding:12px; overflow-y:auto;}
+  header{display:flex; justify-content:space-between; align-items:center;}
+  h1{font-size:15px; letter-spacing:.2em; color:var(--amber); margin:0;}
+  .status{display:grid; grid-template-columns:repeat(4,1fr); gap:8px; font-size:11px; text-align:center;}
+  .status .readout{font-size:18px;}
+  .grid{display:grid; grid-template-columns:repeat(3,1fr); gap:10px;}
+  button{font-family:inherit; color:var(--ink); font-weight:700; font-size:13px; padding:16px 6px; border-radius:12px; border:1px solid var(--line); background:linear-gradient(160deg,var(--panel-hi),var(--panel)); box-shadow:0 4px 0 #000a; cursor:pointer;}
+  button:active{transform:translateY(3px); box-shadow:0 1px 0 #000a;}
+  button .ic{display:block; font-size:26px; font-family:system-ui; margin-bottom:4px;}
+  button:disabled{opacity:.35;}
+  .finale{grid-column:1/-1; background:linear-gradient(160deg,#5A2430,#3A1119); border-color:#7A3040; color:#FFC9D0; font-size:16px; padding:20px;}
+  .start{background:linear-gradient(160deg,#1E4030,#12291E); border-color:#2E6A4C; color:#B4FFD0;}
+  .rowlbl{margin-top:4px;}
+  .toggle{display:flex; align-items:center; justify-content:space-between; padding:12px 14px;}
+  .pill{padding:4px 12px; border-radius:99px; border:1px solid var(--line); font-size:11px; color:var(--dim);}
+  .pill.on{color:var(--green); border-color:var(--green); box-shadow:0 0 10px #58ff7d44;}
+</style></head><body>
+<main>
+  <header><h1>MISSION CONTROL</h1><span id="phase" class="pill">LOBBY</span></header>
+
+  <div class="plate status">
+    <div><div class="label">Pilot</div><div id="stPilot" class="readout" style="color:var(--red)">✕</div></div>
+    <div><div class="label">Gunner</div><div id="stGunner" class="readout" style="color:var(--red)">✕</div></div>
+    <div><div class="label">Hull</div><div id="stHull" class="readout" style="color:var(--green)">100</div></div>
+    <div><div class="label">Speed</div><div id="stMph" class="readout" style="color:var(--cyan)">0</div></div>
+  </div>
+
+  <div class="label rowlbl">launch mission</div>
+  <div class="grid">
+    <button class="start" onclick="start('short')"><span class="ic">🚗</span>SHORT TRIP</button>
+    <button class="start" onclick="start('medium')"><span class="ic">🛣️</span>MEDIUM</button>
+    <button class="start" onclick="start('long')"><span class="ic">🌎</span>LONG HAUL</button>
+  </div>
+
+  <div class="label rowlbl">event soundboard — one tap routes to the kids</div>
+  <div class="grid" id="events">
+    <button data-e="asteroids"><span class="ic">☄️</span>ASTEROIDS</button>
+    <button data-e="ties"><span class="ic">🛸</span>TIE FIGHTERS</button>
+    <button data-e="engine"><span class="ic">🔧</span>ENGINE TROUBLE</button>
+    <button data-e="scan"><span class="ic">📡</span>IMPERIAL SCAN</button>
+    <button data-e="coop"><span class="ic">⚡</span>TEAM BOOST</button>
+    <button data-e="calm"><span class="ic">😌</span>ALL CALM</button>
+  </div>
+
+  <div class="grid">
+    <button class="finale" onclick="finale()"><span class="ic">🏁</span>BEGIN FINAL APPROACH</button>
+  </div>
+
+  <div class="plate toggle"><span class="label" style="text-align:left">Auto-pilot events</span><span id="ap" class="pill on" onclick="toggleAP()">ON</span></div>
+  <div class="plate toggle"><span class="label" style="text-align:left">Share van GPS as ship speed</span><span id="gps" class="pill" onclick="startGPS()">ENABLE</span></div>
+  <div class="plate toggle"><span class="label" style="text-align:left">Car-speaker audio (connect Bluetooth first)</span><span id="snd" class="pill" onclick="enableSound()">ENABLE</span></div>
+  <div class="grid" style="grid-template-columns:1fr 1fr">
+    <button onclick="VF.socket.emit('gm:skipOpening')">SKIP OPENING</button>
+    <button onclick="if(confirm('Reset mission?'))VF.socket.emit('gm:reset')">RESET</button>
+  </div>
+</main>
+<script src="/socket.io/socket.io.js"></script><script src="shared.js"></script>
+<script>
+VF.join("gm"); VF.wakeLock();
+let S = null, audioOn = false, autopilot = true;
+
+VF.socket.on("state", s => {
+  S = s; autopilot = s.autopilot;
+  phase.textContent = s.phase + (s.finaleStep ? " · " + s.finaleStep : "") + (s.encounter ? " · " + s.encounter.name : "");
+  stPilot.textContent = s.crew.pilot ? "✓" : "✕"; stPilot.style.color = s.crew.pilot ? "var(--green)" : "var(--red)";
+  stGunner.textContent = s.crew.gunner ? "✓" : "✕"; stGunner.style.color = s.crew.gunner ? "var(--green)" : "var(--red)";
+  stHull.textContent = s.hull;
+  ap.textContent = autopilot ? "ON" : "OFF"; ap.classList.toggle("on", autopilot);
+  document.querySelectorAll("#events button").forEach(b => b.disabled = s.phase !== "LOOP");
+});
+VF.socket.on("speed", ({ mph }) => stMph.textContent = mph);
+VF.socket.on("fx", ({ sound }) => { if (audioOn) VF.play(sound); });
+
+function start(len) { enableSound(); VF.socket.emit("gm:start", { tripLength: len }); }
+function finale() { VF.socket.emit("gm:finale"); }
+function toggleAP() { VF.socket.emit("gm:autopilot", { on: !autopilot }); }
+document.getElementById("events").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (b) VF.socket.emit("gm:event", { type: b.dataset.e });
+});
+function enableSound() {
+  if (audioOn) return; audioOn = true; VF.audio(); VF.droneStart();
+  snd.textContent = "ON"; snd.classList.add("on");
+}
+function startGPS() {
+  navigator.geolocation.watchPosition(
+    p => { VF.socket.emit("gm:gps", { mph: (p.coords.speed || 0) * 2.23694 }); gps.textContent = "ON"; gps.classList.add("on"); },
+    () => { gps.textContent = "DENIED"; },
+    { enableHighAccuracy: true }
+  );
+}
+</script>
+</body></html>

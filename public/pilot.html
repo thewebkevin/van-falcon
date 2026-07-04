@@ -1,0 +1,101 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Pilot Station</title>
+<link rel="stylesheet" href="shared.css">
+<style>
+  main{height:100dvh; display:grid; grid-template-rows:auto 1fr auto; gap:10px; padding:12px;}
+  .top{display:grid; grid-template-columns:1fr 1.4fr 1fr; gap:10px; align-items:stretch;}
+  .top .plate{display:grid; align-content:center; gap:4px; text-align:center;}
+  .top .readout{font-size:clamp(22px,5vw,40px);}
+  .mid{display:grid; grid-template-columns:1fr 1.1fr 1fr; gap:12px; min-height:0;}
+  .col{display:grid; gap:12px; align-content:center;}
+  .yoke{display:grid; place-items:center;}
+  .yoke .wheel{width:min(34vw,300px); aspect-ratio:1; border-radius:50%;
+    background:radial-gradient(circle at 35% 30%, #39466E, #131A2E 70%);
+    border:10px solid #0B1122; box-shadow:0 12px 24px #000a, inset 0 4px 10px #ffffff22; position:relative; touch-action:none;}
+  .yoke .wheel::after{content:""; position:absolute; left:50%; top:8%; width:12px; height:34%; margin-left:-6px; border-radius:6px; background:linear-gradient(#8FA0CE,#3A4568);}
+  .ctl{display:grid; gap:6px;}
+  .throttle{writing-mode:vertical-lr; direction:rtl; width:100%; height:120px; accent-color:var(--amber);}
+  .lever{height:74px; border-radius:12px; border:1px solid var(--line); background:linear-gradient(#1B2440,#0C1224);
+    display:grid; place-items:center; color:var(--violet); font-weight:900; box-shadow:inset 0 3px 10px #000c; font-size:13px;}
+  .bot{display:grid; gap:6px;}
+  #encounterName{text-align:center; color:var(--amber); font-weight:900; min-height:1.2em; font-size:15px;}
+</style></head><body>
+<main>
+  <div class="top">
+    <div class="plate"><div class="label">Hull</div><div id="hull" class="readout" style="color:var(--green)">100</div></div>
+    <div class="plate"><div class="label">Thruster Velocity</div><div id="mph" class="readout" style="color:var(--cyan)">0<span style="font-size:.4em"> MPH</span></div></div>
+    <div class="plate"><div class="label">Rank</div><div id="rank" class="readout" style="color:var(--amber); font-size:16px;">Cadet</div></div>
+  </div>
+
+  <div class="mid">
+    <div class="col">
+      <div class="ctl"><button id="shield" class="dome cyan">🛡️</button><div class="label">Shields</div></div>
+    </div>
+    <div class="yoke plate"><div class="wheel" id="wheel"></div></div>
+    <div class="col">
+      <div class="ctl"><button id="stabilizer" class="dome amber">🎯</button><div class="label">Stabilizer</div></div>
+      <div class="ctl"><input id="throttle" class="throttle" type="range" min="0" max="100" value="40"><div class="label">Throttle</div></div>
+      <div class="ctl"><div id="boostWrap"><button id="boost" class="dome green" style="width:70%; margin:0 15%;">⚡</button></div><div class="label">Boost</div></div>
+    </div>
+  </div>
+
+  <div class="bot plate">
+    <div id="encounterName"></div>
+    <div class="bar"><i id="prog" style="width:0%"></i></div>
+    <div id="hyperWrap" class="lever" style="display:none">⬇︎ PULL FOR HYPERSPACE ⬇︎</div>
+  </div>
+</main>
+
+<div id="msg" class="bigmsg"><div><div class="icon" id="msgIcon">🚀</div><h1 id="msgText">TAP TO BOARD</h1><div class="label" id="msgSub">pilot station</div></div></div>
+
+<script src="/socket.io/socket.io.js"></script><script src="shared.js"></script>
+<script>
+VF.join("pilot"); VF.wakeLock();
+const $ = id => document.getElementById(id);
+let S = null;
+
+// iOS needs a tap before audio — the boarding screen is that tap, styled as ritual.
+showMsg("🚀","TAP TO BOARD","pilot station", () => { VF.audio(); hideMsg(); });
+
+function showMsg(icon, text, sub, onTap){ $("msgIcon").textContent=icon; $("msgText").textContent=text; $("msgSub").textContent=sub;
+  const m=$("msg"); m.classList.add("show"); m.onclick = onTap || null; }
+function hideMsg(){ const m=$("msg"); m.classList.remove("show"); m.onclick=null; }
+
+VF.socket.on("state", s => {
+  S = s;
+  $("hull").textContent = s.hull; $("hull").style.color = s.hull > 70 ? "var(--green)" : s.hull > 55 ? "var(--amber)" : "var(--red)";
+  $("rank").textContent = s.profiles.pilot.rank;
+  document.body.classList.toggle("alert", !!s.encounter && s.encounter.targets.includes("pilot"));
+  document.body.classList.toggle("hyper", s.finaleStep === "HYPERSPACE" || s.phase === "OPENING");
+  $("hyperWrap").style.display = s.finaleStep === "HYPERSPACE" ? "grid" : "none";
+
+  // flash the control this encounter needs
+  ["shield","stabilizer","boost","throttle"].forEach(c => $(c).classList.remove("attn"));
+  $("encounterName").textContent = "";
+  if (s.encounter && s.encounter.targets.includes("pilot") && s.encounter.pilotCtl) {
+    const ctl = s.encounter.pilotCtl === "boost" ? "boost" : s.encounter.pilotCtl;
+    ($(ctl)||$("stabilizer")).classList.add("attn");
+    $("encounterName").textContent = s.encounter.icon + " " + s.encounter.name + "!";
+  }
+  if (s.phase === "OPENING") $("encounterName").textContent = "🚀 LAUNCH SEQUENCE — ENGINES HOT";
+  if (s.phase === "DEBRIEF") showMsg("🏅","MISSION COMPLETE", (s.medalsEarned.pilot||[]).join("  "), null);
+  if (s.phase === "LOBBY") hideMsg();
+});
+VF.socket.on("speed", ({mph}) => $("mph").firstChild.nodeValue = mph);
+VF.socket.on("encounter:progress", ({pct}) => $("prog").style.width = pct + "%");
+VF.socket.on("fx", ({sound}) => { if (["success","victory","launch","calm","charge"].includes(sound)) VF.play(sound); });
+
+// every tap does something
+function tap(ctl){ VF.play(ctl === "shield" ? "boop" : "click");
+  if (S && S.encounter && S.encounter.pilotCtl === ctl) VF.socket.emit("crew:tap"); }
+$("shield").onpointerdown = () => tap("shield");
+$("stabilizer").onpointerdown = () => tap("stabilizer");
+$("boost").onpointerdown = () => tap("boost");
+$("throttle").oninput = () => tap("throttle");
+$("hyperWrap").onpointerdown = () => { VF.play("power"); VF.socket.emit("crew:hyperspace"); };
+$("wheel").addEventListener("pointermove", e => { if (e.buttons) e.currentTarget.style.transform = `rotate(${(e.offsetX - e.currentTarget.clientWidth/2)/3}deg)`; });
+$("wheel").addEventListener("pointerup", e => e.currentTarget.style.transform = "rotate(0)");
+</script>
+</body></html>

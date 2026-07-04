@@ -1,0 +1,94 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Gunner Station</title>
+<link rel="stylesheet" href="shared.css">
+<style>
+  main{height:100dvh; display:grid; grid-template-rows:auto 1fr auto; gap:10px; padding:12px;}
+  .top{display:grid; grid-template-columns:1fr 1fr; gap:10px; text-align:center;}
+  .top .plate{display:grid; align-content:center; gap:4px;}
+  .top .readout{font-size:clamp(20px,5vw,34px);}
+  .mid{display:grid; grid-template-columns:1.5fr 1fr; gap:12px; min-height:0; align-items:center;}
+  #fire{width:min(46vw,340px); margin:0 auto; font-size:min(14vw,90px);}
+  .side{display:grid; gap:12px;}
+  .switches{display:grid; grid-template-columns:repeat(3,1fr); gap:8px;}
+  .ctl{display:grid; gap:6px;}
+  .bot{display:grid; gap:6px;}
+  #encounterName{text-align:center; color:var(--amber); font-weight:900; min-height:1.2em; font-size:15px;}
+</style></head><body>
+<main>
+  <div class="top">
+    <div class="plate"><div class="label">Hull</div><div id="hull" class="readout" style="color:var(--green)">100</div></div>
+    <div class="plate"><div class="label">Rank</div><div id="rank" class="readout" style="color:var(--amber); font-size:16px;">Cadet</div></div>
+  </div>
+
+  <div class="mid">
+    <div class="ctl"><button id="fire" class="dome red">💥</button><div class="label">Fire Cannons</div></div>
+    <div class="side">
+      <div class="ctl">
+        <div class="switches" id="switches">
+          <div class="switch" data-i="0"><div class="stick"></div><div class="lamp"></div></div>
+          <div class="switch" data-i="1"><div class="stick"></div><div class="lamp"></div></div>
+          <div class="switch" data-i="2"><div class="stick"></div><div class="lamp"></div></div>
+        </div>
+        <div class="label">Repair Switches</div>
+      </div>
+      <div class="ctl"><button id="boost" class="dome green" style="width:65%; margin:0 auto;">⚡</button><div class="label">Reactor</div></div>
+    </div>
+  </div>
+
+  <div class="bot plate">
+    <div id="encounterName"></div>
+    <div class="bar"><i id="prog" style="width:0%"></i></div>
+  </div>
+</main>
+
+<div id="msg" class="bigmsg"><div><div class="icon" id="msgIcon">🔫</div><h1 id="msgText">TAP TO BOARD</h1><div class="label" id="msgSub">gunner station</div></div></div>
+
+<script src="/socket.io/socket.io.js"></script><script src="shared.js"></script>
+<script>
+VF.join("gunner"); VF.wakeLock();
+const $ = id => document.getElementById(id);
+let S = null;
+
+showMsg("🔫","TAP TO BOARD","gunner station", () => { VF.audio(); hideMsg(); });
+function showMsg(icon, text, sub, onTap){ $("msgIcon").textContent=icon; $("msgText").textContent=text; $("msgSub").textContent=sub;
+  const m=$("msg"); m.classList.add("show"); m.onclick = onTap || null; }
+function hideMsg(){ const m=$("msg"); m.classList.remove("show"); m.onclick=null; }
+
+VF.socket.on("state", s => {
+  S = s;
+  $("hull").textContent = s.hull; $("hull").style.color = s.hull > 70 ? "var(--green)" : s.hull > 55 ? "var(--amber)" : "var(--red)";
+  $("rank").textContent = s.profiles.gunner.rank;
+  document.body.classList.toggle("alert", !!s.encounter && s.encounter.targets.includes("gunner"));
+  document.body.classList.toggle("hyper", s.finaleStep === "HYPERSPACE" || s.phase === "OPENING");
+
+  ["fire","boost"].forEach(c => $(c).classList.remove("attn"));
+  document.getElementById("switches").classList.remove("attn");
+  $("encounterName").textContent = "";
+  if (s.encounter && s.encounter.targets.includes("gunner") && s.encounter.gunnerCtl) {
+    const el = s.encounter.gunnerCtl === "switches" ? document.getElementById("switches") : $(s.encounter.gunnerCtl === "boost" ? "boost" : "fire");
+    el.classList.add("attn");
+    $("encounterName").textContent = s.encounter.icon + " " + s.encounter.name + "!";
+  }
+  if (s.phase === "OPENING") $("encounterName").textContent = "🚀 LAUNCH SEQUENCE";
+  if (s.phase === "DEBRIEF") showMsg("🏅","MISSION COMPLETE", (s.medalsEarned.gunner||[]).join("  "), null);
+  if (s.phase === "LOBBY") hideMsg();
+});
+VF.socket.on("encounter:progress", ({pct}) => $("prog").style.width = pct + "%");
+VF.socket.on("fx", ({sound}) => { if (["success","victory","launch","calm","charge"].includes(sound)) VF.play(sound); });
+
+// every tap does something — wrong control still pews, right control also scores
+function tap(ctl){
+  VF.play(ctl === "fire" ? "pew" : "boop");
+  if (S && S.encounter && S.encounter.gunnerCtl === ctl) VF.socket.emit("crew:tap");
+}
+$("fire").onpointerdown = () => tap("fire");
+$("boost").onpointerdown = () => tap("boost");
+document.getElementById("switches").addEventListener("pointerdown", e => {
+  const sw = e.target.closest(".switch"); if (!sw) return;
+  sw.classList.toggle("on");
+  tap("switches");
+});
+</script>
+</body></html>

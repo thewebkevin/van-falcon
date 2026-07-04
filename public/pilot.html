@@ -44,11 +44,13 @@
   <div class="bot plate">
     <div id="encounterName"></div>
     <div class="bar"><i id="prog" style="width:0%"></i></div>
+    <div id="trail" class="trail"></div>
     <div id="hyperWrap" class="lever" style="display:none">⬇︎ PULL FOR HYPERSPACE ⬇︎</div>
   </div>
 </main>
 
 <div id="msg" class="bigmsg"><div><div class="icon" id="msgIcon">🚀</div><h1 id="msgText">TAP TO BOARD</h1><div class="label" id="msgSub">pilot station</div></div></div>
+<div id="clearFlash" class="clearFlash"><div><div class="cicon" id="clearIcon">✅</div><div class="ctext">CLEARED!</div></div></div>
 
 <script src="/socket.io/socket.io.js"></script><script src="shared.js"></script>
 <script>
@@ -72,28 +74,54 @@ VF.socket.on("state", s => {
   $("hyperWrap").style.display = s.finaleStep === "HYPERSPACE" ? "grid" : "none";
 
   // flash the control this encounter needs
-  ["shield","stabilizer","boost","throttle"].forEach(c => $(c).classList.remove("attn"));
+  ["shield","stabilizer","boost"].forEach(c => $(c).classList.remove("attn"));
+  const targeted = s.encounter && s.encounter.targets.includes("pilot");
   $("encounterName").textContent = "";
-  if (s.encounter && s.encounter.targets.includes("pilot") && s.encounter.pilotCtl) {
+  if (targeted && s.encounter.pilotCtl) {
     const ctl = s.encounter.pilotCtl === "boost" ? "boost" : s.encounter.pilotCtl;
     ($(ctl)||$("stabilizer")).classList.add("attn");
     $("encounterName").textContent = s.encounter.icon + " " + s.encounter.name + "!";
   }
-  if (s.phase === "OPENING") $("encounterName").textContent = "🚀 LAUNCH SEQUENCE — ENGINES HOT";
+  if (s.phase === "OPENING" && !targeted) {
+    $("encounterName").textContent = "🚀 STEP " + (s.openingStep + 1) + "/" + s.openingTotal + " — STAND BY";
+  }
+  $("throttle").classList.toggle("inzone", !!(targeted && s.encounter.kind === "steady" &&
+    Number($("throttle").value) >= s.encounter.zoneMin && Number($("throttle").value) <= s.encounter.zoneMax));
+  $("trail").textContent = (s.clearedLog || []).join(" ");
   if (s.phase === "DEBRIEF") showMsg("🏅","MISSION COMPLETE", (s.medalsEarned.pilot||[]).join("  "), null);
   if (s.phase === "LOBBY") hideMsg();
 });
 VF.socket.on("speed", ({mph}) => $("mph").firstChild.nodeValue = mph);
 VF.socket.on("encounter:progress", ({pct}) => $("prog").style.width = pct + "%");
 VF.socket.on("fx", ({sound}) => { if (["success","victory","launch","calm","charge"].includes(sound)) VF.play(sound); });
+VF.socket.on("encounter:cleared", ({icon, kind, targets}) => {
+  if (!targets || !targets.includes("pilot")) return;
+  VF.play({hold:"lockin", steady:"lockon", sequence:"unlock"}[kind] || "success");
+  $("clearIcon").textContent = icon || "✅";
+  const el = $("clearFlash"); el.classList.add("show");
+  setTimeout(() => el.classList.remove("show"), 900);
+});
 
 // every tap does something
 function tap(ctl){ VF.play(ctl === "shield" ? "boop" : "click");
-  if (S && S.encounter && S.encounter.pilotCtl === ctl) VF.socket.emit("crew:tap"); }
-$("shield").onpointerdown = () => tap("shield");
-$("stabilizer").onpointerdown = () => tap("stabilizer");
-$("boost").onpointerdown = () => tap("boost");
-$("throttle").oninput = () => tap("throttle");
+  if (S && S.encounter && S.encounter.pilotCtl === ctl && (S.encounter.kind === "mash" || S.encounter.kind === "coop")) VF.socket.emit("crew:tap"); }
+function holdDown(ctl){ if (S && S.encounter && S.encounter.kind === "hold" && S.encounter.pilotCtl === ctl) { VF.socket.emit("crew:hold", { down: true }); $(ctl).classList.add("holding"); } }
+function holdUp(ctl){ if (S && S.encounter && S.encounter.kind === "hold" && S.encounter.pilotCtl === ctl) { VF.socket.emit("crew:hold", { down: false }); $(ctl).classList.remove("holding"); } }
+$("shield").onpointerdown = () => { tap("shield"); holdDown("shield"); };
+$("shield").onpointerup = $("shield").onpointerleave = () => holdUp("shield");
+$("stabilizer").onpointerdown = () => { tap("stabilizer"); holdDown("stabilizer"); };
+$("stabilizer").onpointerup = $("stabilizer").onpointerleave = () => holdUp("stabilizer");
+$("boost").onpointerdown = () => { tap("boost"); holdDown("boost"); };
+$("boost").onpointerup = $("boost").onpointerleave = () => holdUp("boost");
+$("throttle").oninput = () => {
+  const v = Number($("throttle").value);
+  if (S && S.encounter && S.encounter.pilotCtl === "throttle") {
+    if (S.encounter.kind === "steady") { VF.play("click"); VF.socket.emit("crew:steady", { value: v }); }
+    else tap("throttle");
+  }
+  $("throttle").classList.toggle("inzone", !!(S && S.encounter && S.encounter.kind === "steady" &&
+    v >= S.encounter.zoneMin && v <= S.encounter.zoneMax));
+};
 $("hyperWrap").onpointerdown = () => { VF.play("power"); VF.socket.emit("crew:hyperspace"); };
 $("wheel").addEventListener("pointermove", e => { if (e.buttons) e.currentTarget.style.transform = `rotate(${(e.offsetX - e.currentTarget.clientWidth/2)/3}deg)`; });
 $("wheel").addEventListener("pointerup", e => e.currentTarget.style.transform = "rotate(0)");

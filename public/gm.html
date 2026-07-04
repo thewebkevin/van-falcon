@@ -52,6 +52,9 @@
     <button class="finale" onclick="finale()"><span class="ic">🏁</span>BEGIN FINAL APPROACH</button>
   </div>
 
+  <div class="label rowlbl">recent clears</div>
+  <div id="clears" class="label" style="font-size:18px; letter-spacing:4px;">—</div>
+
   <div class="plate toggle"><span class="label" style="text-align:left">Auto-pilot events</span><span id="ap" class="pill on" onclick="toggleAP()">ON</span></div>
   <div class="plate toggle"><span class="label" style="text-align:left">Share van GPS as ship speed</span><span id="gps" class="pill" onclick="startGPS()">ENABLE</span></div>
   <div class="plate toggle"><span class="label" style="text-align:left">Car-speaker audio (connect Bluetooth first)</span><span id="snd" class="pill" onclick="enableSound()">ENABLE</span></div>
@@ -67,12 +70,17 @@ let S = null, audioOn = false, autopilot = true;
 
 VF.socket.on("state", s => {
   S = s; autopilot = s.autopilot;
-  phase.textContent = s.phase + (s.finaleStep ? " · " + s.finaleStep : "") + (s.encounter ? " · " + s.encounter.name : "");
+  let phaseTxt = s.phase;
+  if (s.phase === "OPENING") phaseTxt += ` · step ${s.openingStep + 1}/${s.openingTotal}`;
+  if (s.finaleStep) phaseTxt += " · " + s.finaleStep;
+  if (s.encounter) phaseTxt += " · " + s.encounter.name;
+  phase.textContent = phaseTxt;
   stPilot.textContent = s.crew.pilot ? "✓" : "✕"; stPilot.style.color = s.crew.pilot ? "var(--green)" : "var(--red)";
   stGunner.textContent = s.crew.gunner ? "✓" : "✕"; stGunner.style.color = s.crew.gunner ? "var(--green)" : "var(--red)";
   stHull.textContent = s.hull;
   ap.textContent = autopilot ? "ON" : "OFF"; ap.classList.toggle("on", autopilot);
   document.querySelectorAll("#events button").forEach(b => b.disabled = s.phase !== "LOOP");
+  clears.textContent = (s.clearedLog || []).join(" ") || "—";
 });
 VF.socket.on("speed", ({ mph }) => stMph.textContent = mph);
 VF.socket.on("fx", ({ sound }) => { if (audioOn) VF.play(sound); });

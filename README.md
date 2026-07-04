@@ -27,9 +27,28 @@ Kids tap the boarding screen once when they get in (iOS requires a tap before so
 
 ## How the rubber-band mission works
 
-`OPENING (fixed ~2.5 min) → LOOP (elastic — encounters auto-fire, pacing set by trip length) → FINALE (GM-triggered, fixed ~3-4 min) → DEBRIEF (medals)`
+`OPENING (guided launch checklist, ~1.5-2 min) → LOOP (elastic — encounters auto-fire, pacing set by trip length) → FINALE (GM-triggered, fixed ~3-4 min) → DEBRIEF (medals)`
 
-Every encounter resolves as a success within 50s no matter what — no failure states at ages 4 and 6. Hull dips for drama but can't go below 55.
+Every step/encounter resolves as a success within its forgiving time cap no matter what — no failure states at ages 4 and 6. Hull dips for drama during LOOP/FINALE (never during the opening checklist) but can't go below 55.
+
+### Station mechanics
+
+Encounters aren't all the same button-mash — each has a `kind` that decides what the crew physically does:
+
+| kind | what happens | used by |
+|---|---|---|
+| `mash` | tap the flashing control N times | Asteroid Field, TIE Fighters |
+| `hold` | press and hold; hold-time accumulates across presses | Nebula Drift |
+| `steady` | keep a slider inside a highlighted zone for a stretch of time | Imperial Scan |
+| `sequence` | switches light up one at a time — flip them in order | Engine Trouble |
+| `coop` | both crew hit their control within the same beat | Reactor Boost |
+| `countdown` | cosmetic, no input — just a ticking number | launch-only |
+
+Every resolution fires an `encounter:cleared` event: the station involved gets a "CLEARED!" stamp flash plus a mechanic-specific stinger sound (distinct from the shared success chime on the car speakers), and a small icon trail on the HUD shows encounters cleared so far this trip.
+
+### Opening sequence
+
+`OPENING` used to be a silent 2.5-minute timer with nothing to do. It's now a 5-step guided checklist (`OPENING_STEPS` in `server.js`) that reuses the same mechanics engine as regular encounters — ignite the core (hold), deploy the wings (sequence), calibrate nav (steady), raise shields (hold), then a countdown to liftoff. Each step is always doing something and auto-advances (forgivingly) if ignored, so it never feels stuck.
 
 ## Known limits (v1)
 
@@ -39,4 +58,4 @@ Every encounter resolves as a success within 50s no matter what — no failure s
 
 ## Ideas already wired for
 
-Encounters are data (`ENCOUNTERS` in `server.js`) — add a new one by adding an object, no new client code. New missions = new encounter pools + names.
+Encounters and opening steps are both data (`ENCOUNTERS` / `OPENING_STEPS` in `server.js`) — add a new one by adding an object with a `kind`, no new client code needed unless you invent a new mechanic. New missions = new encounter pools + names.
